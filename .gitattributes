@@ -1,0 +1,10 @@
+# 统一用 LF：脚本要进 Alpine（busybox ash），CRLF 会导致 #!/bin/sh 解析失败
+* text=auto eol=lf
+
+# 二进制不参与换行符转换
+*.png  binary
+*.jpg  binary
+*.gz   binary
+*.iso  binary
+*.exe  binary
+*.apk  binary

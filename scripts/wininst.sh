@@ -75,6 +75,7 @@ PLAN_ONLY=0
 MNT_SRC=/mnt/winsrc
 MNT_ESP=/mnt/winesp
 MNT_ISO=/mnt/winiso
+MNT_MOD=/mnt/winmod
 WORK=/tmp/$PROG.$$
 LOOP_DEV=""
 
@@ -177,7 +178,7 @@ unmount_all() {
 }
 
 cleanup() {
-    unmount_all "$MNT_ISO" "$MNT_ESP" "$MNT_SRC"
+    unmount_all "$MNT_ISO" "$MNT_ESP" "$MNT_SRC" "$MNT_MOD"
     [ -n "$LOOP_DEV" ] && losetup -d "$LOOP_DEV" 2>/dev/null || true
     sync 2>/dev/null || true
     rm -rf "$WORK" 2>/dev/null || true
@@ -189,6 +190,23 @@ trap 'exit 130' INT TERM
 
 module_load() { for m in "$@"; do modprobe "$m" 2>/dev/null || true; done; }
 have_fs()      { grep -qw "$1" /proc/filesystems 2>/dev/null; }
+
+# iPXE netboot 下 init 常没挂上 modloop，/lib/modules 会是空的；
+# udf/vfat 都在模块里，缺了后面寸步难行，按 cmdline 的 modloop= 补回来
+ensure_kmods() {
+    kv=$(uname -r)
+    [ -d "/lib/modules/$kv" ] && return 0
+    have_fs udf && have_fs vfat && return 0      # 已内建，不必白下 300MB
+    ml=$(sed -n 's/.*modloop=\([^ ]*\).*/\1/p' /proc/cmdline 2>/dev/null)
+    [ -n "$ml" ] || return 1
+    log "内核模块缺失（$kv），回取 ${ml##*/}"
+    fetch_iso "$ml" "$WORK/modloop" || return 1
+    mkdir -p "$MNT_MOD"
+    mount -t squashfs -o loop,ro "$WORK/modloop" "$MNT_MOD" || return 1
+    src=$MNT_MOD/modules; [ -d "$src/$kv" ] || src=$MNT_MOD
+    mkdir -p /lib/modules
+    ln -sfn "$src/$kv" "/lib/modules/$kv"
+}
 pick_cmd()     { for c in "$@"; do command -v "$c" >/dev/null 2>&1 && { printf '%s' "$c"; return 0; }; done; return 1; }
 
 alpine_branch() {
@@ -552,7 +570,8 @@ fetch_iso() { # $1=url $2=dest
     elif command -v curl >/dev/null 2>&1; then
         curl -L --fail --retry 3 -C - -o "$2" "$1"
     else
-        wget -c -O "$2" "$1"
+        # initramfs 里的 busybox wget 多半没有 CA，https 会校验失败
+        wget -c --no-check-certificate -O "$2" "$1" 2>/dev/null || wget -c -O "$2" "$1"
     fi
 }
 
@@ -915,10 +934,11 @@ printf '\033[1m %s — Alpine 一键制作 Windows 无人值守安装介质\033[
 step 1 "环境检测"
 [ "$(uname -s)" = Linux ] || die "只能在 Linux / Alpine 下运行"
 [ "$(id -u)" = 0 ] || die "需要 root（分区与挂载）"
+ensure_kmods || warn "未能补回内核模块，若下面报缺 udf/vfat 请检查 iPXE 的 modloop="
 module_load udf loop ntfs3 fuse vfat
 
-have_fs udf  || die "内核缺 udf 模块，无法挂载 Windows ISO"
-have_fs vfat || die "内核缺 vfat 模块，无法写 ESP"
+have_fs udf  || die "内核无 udf 模块（$(uname -r)），无法挂载 Windows ISO"
+have_fs vfat || die "内核无 vfat 模块，无法写 ESP"
 
 if [ -n "$BOOT_MODE" ]; then
     [ "$BOOT_MODE" = uefi ] && UEFI=1 || UEFI=0
