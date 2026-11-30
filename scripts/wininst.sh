@@ -1,41 +1,40 @@
 #!/bin/sh
-# wininst.sh - one-shot Windows deployment onto the local disk from Alpine
+# wininst.sh — Alpine 下一键把 Windows 装进本机硬盘（单文件，零交互）
 #
-# Usage:
-#   sh wininst.sh                          # auto-pick disk, Win11 zh-CN x64 from MS
+# 用法:
+#   sh wininst.sh                        # 自动选盘，微软直链下 Win11 中文 x64
 #   sh wininst.sh --disk /dev/nvme0n1
-#   sh wininst.sh --iso /path/win11.iso    # local image, skip download
-#   sh wininst.sh --iso /dev/sr0           # install media in the optical drive
-#   sh wininst.sh --plan                   # print the plan only, touch nothing
+#   sh wininst.sh --iso /path/win11.iso  # 本地镜像，跳过下载
+#   sh wininst.sh --iso /dev/sr0         # 光驱里的安装盘
+#   sh wininst.sh --plan                 # 只打印计划，不动磁盘
 #
-# Options:
-#   --disk DEV      target disk (default: largest non-removable disk)
-#   --src GB        install-source partition size, default 20
-#   --esp MB        ESP size (UEFI only), default 1024
-#   --edition NAME  win11 | win10, default win11
-#   --arch NAME     x64 | arm64, default x64
-#   --lang NAME     zh-cn | en-us, default zh-cn
-#   --index N       install.wim image index (default: pick Pro automatically)
-#   --user NAME     admin user name, default admin
-#   --pass PASS     password, default admin
-#   --key KEY       product key (default: public generic key by image name)
-#   --host NAME     computer name, default WIN-PC
-#   --tz NAME       time zone, default inferred from language
-#   --boot MODE     uefi | bios (default: from firmware)
-#   --iso PATH      local ISO file or block device
-#   --iso-url URL   direct link, skip the Microsoft API
-#   --conns N       download connections, default 8
-#   --keep-iso      keep the ISO after extraction
-#   --no-reboot     do not reboot when done
-#   --plan          print the plan only
-#   -h, --help      show this help
+# 参数:
+#   --disk DEV      目标磁盘（默认容量最大的非可移动盘）
+#   --src GB        安装源分区大小，默认 20
+#   --esp MB        ESP 大小（仅 UEFI），默认 1024
+#   --edition NAME  win11 | win10，默认 win11
+#   --arch NAME     x64 | arm64，默认 x64
+#   --lang NAME     zh-cn | en-us，默认 zh-cn
+#   --index N       install.wim 映像索引（默认自动挑专业版）
+#   --user NAME     管理员用户名，默认 admin
+#   --pass PASS     密码，默认 admin
+#   --key KEY       安装密钥（默认按映像名取公开通用密钥）
+#   --host NAME     计算机名，默认 WIN-PC
+#   --tz NAME       时区，默认按语言推断
+#   --boot MODE     uefi | bios（默认按固件判断）
+#   --iso PATH      本地 ISO 文件或块设备
+#   --iso-url URL   直链，跳过微软接口
+#   --conns N       下载并发数，默认 8
+#   --keep-iso      解包后保留 ISO
+#   --no-reboot     完成后不重启
+#   --plan          只打印计划
+#   -h, --help      显示本帮助
 #
-# Layout: UEFI/GPT  ESP 1G | MSR 16M | Windows rest | SRC 20G
-#         BIOS/MBR  Windows rest | SRC 20G (active)
+# 布局: UEFI/GPT  ESP 1G | MSR 16M | Windows 其余 | SRC 20G
+#       BIOS/MBR  Windows 其余 | SRC 20G（活动）
 #
-# Note: SRC holds the install source and is also the boot disk; Setup only
-#       formats the Windows partition. Delete SRC in Disk Management afterwards
-#       and extend C: with the freed space.
+# 注意: SRC 既是安装源又是引导盘，Setup 只格式化 Windows 分区；
+#       装完可在磁盘管理里删掉 SRC 合并回 C:。
 
 set -eu
 
@@ -68,7 +67,7 @@ TZ_NAME=""
 BOOT_MODE=""
 PROD_KEY=""
 ISO=""
-ISO_URL="http://192.168.2.142/win10.iso"   # TEMP: fixed direct link, set empty to use the MS API
+ISO_URL=""
 KEEP_ISO=0
 NO_REBOOT=0
 PLAN_ONLY=0
