@@ -17,7 +17,7 @@
 #   --lang NAME     zh-cn | en-us，默认 zh-cn
 #   --index N       install.wim 映像索引（默认自动挑专业版）
 #   --user NAME     管理员用户名，默认 admin
-#   --pass PASS     密码，默认 P@ssw0rd
+#   --pass PASS     密码，默认 admin
 #   --key KEY       安装密钥（默认按映像名取公开通用密钥）
 #   --host NAME     计算机名，默认 WIN-PC
 #   --tz NAME       时区，默认按语言推断
@@ -61,7 +61,7 @@ ARCH="x64"
 LANG_CODE="zh-cn"
 IMG_INDEX=0
 USER_NAME="admin"
-USER_PASS="P@ssw0rd"
+USER_PASS="admin"
 HOST_NAME="WIN-PC"
 TZ_NAME=""
 BOOT_MODE=""
