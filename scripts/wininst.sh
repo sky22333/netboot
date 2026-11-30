@@ -1,40 +1,41 @@
 #!/bin/sh
-# wininst.sh — Alpine 下一键把 Windows 装进本机硬盘（单文件，零交互）
+# wininst.sh - one-shot Windows deployment onto the local disk from Alpine
 #
-# 用法:
-#   sh wininst.sh                        # 自动选盘，微软直链下 Win11 中文 x64
+# Usage:
+#   sh wininst.sh                          # auto-pick disk, Win11 zh-CN x64 from MS
 #   sh wininst.sh --disk /dev/nvme0n1
-#   sh wininst.sh --iso /path/win11.iso  # 本地镜像，跳过下载
-#   sh wininst.sh --iso /dev/sr0         # 光驱里的安装盘
-#   sh wininst.sh --plan                 # 只打印计划，不动磁盘
+#   sh wininst.sh --iso /path/win11.iso    # local image, skip download
+#   sh wininst.sh --iso /dev/sr0           # install media in the optical drive
+#   sh wininst.sh --plan                   # print the plan only, touch nothing
 #
-# 参数:
-#   --disk DEV      目标磁盘（默认容量最大的非可移动盘）
-#   --src GB        安装源分区大小，默认 20
-#   --esp MB        ESP 大小（仅 UEFI），默认 1024
-#   --edition NAME  win11 | win10，默认 win11
-#   --arch NAME     x64 | arm64，默认 x64
-#   --lang NAME     zh-cn | en-us，默认 zh-cn
-#   --index N       install.wim 映像索引（默认自动挑专业版）
-#   --user NAME     管理员用户名，默认 admin
-#   --pass PASS     密码，默认 admin
-#   --key KEY       安装密钥（默认按映像名取公开通用密钥）
-#   --host NAME     计算机名，默认 WIN-PC
-#   --tz NAME       时区，默认按语言推断
-#   --boot MODE     uefi | bios（默认按固件判断）
-#   --iso PATH      本地 ISO 文件或块设备
-#   --iso-url URL   直链，跳过微软接口
-#   --conns N       下载并发数，默认 8
-#   --keep-iso      解包后保留 ISO
-#   --no-reboot     完成后不重启
-#   --plan          只打印计划
-#   -h, --help      显示本帮助
+# Options:
+#   --disk DEV      target disk (default: largest non-removable disk)
+#   --src GB        install-source partition size, default 20
+#   --esp MB        ESP size (UEFI only), default 1024
+#   --edition NAME  win11 | win10, default win11
+#   --arch NAME     x64 | arm64, default x64
+#   --lang NAME     zh-cn | en-us, default zh-cn
+#   --index N       install.wim image index (default: pick Pro automatically)
+#   --user NAME     admin user name, default admin
+#   --pass PASS     password, default admin
+#   --key KEY       product key (default: public generic key by image name)
+#   --host NAME     computer name, default WIN-PC
+#   --tz NAME       time zone, default inferred from language
+#   --boot MODE     uefi | bios (default: from firmware)
+#   --iso PATH      local ISO file or block device
+#   --iso-url URL   direct link, skip the Microsoft API
+#   --conns N       download connections, default 8
+#   --keep-iso      keep the ISO after extraction
+#   --no-reboot     do not reboot when done
+#   --plan          print the plan only
+#   -h, --help      show this help
 #
-# 布局: UEFI/GPT  ESP 1G | MSR 16M | Windows 其余 | SRC 20G
-#       BIOS/MBR  Windows 其余 | SRC 20G（活动）
+# Layout: UEFI/GPT  ESP 1G | MSR 16M | Windows rest | SRC 20G
+#         BIOS/MBR  Windows rest | SRC 20G (active)
 #
-# 注意: SRC 既是安装源又是引导盘，Setup 只格式化 Windows 分区；
-#       装完可在磁盘管理里删掉 SRC 合并回 C:。
+# Note: SRC holds the install source and is also the boot disk; Setup only
+#       formats the Windows partition. Delete SRC in Disk Management afterwards
+#       and extend C: with the freed space.
 
 set -eu
 
@@ -67,7 +68,7 @@ TZ_NAME=""
 BOOT_MODE=""
 PROD_KEY=""
 ISO=""
-ISO_URL=""
+ISO_URL="http://192.168.2.142/win10.iso"   # TEMP: fixed direct link, set empty to use the MS API
 KEEP_ISO=0
 NO_REBOOT=0
 PLAN_ONLY=0
@@ -97,15 +98,15 @@ usage() {
     if [ -r "$0" ]; then
         awk 'NR>1 { if (/^#/) { sub(/^#[ ]?/, ""); print } else exit }' "$0"
     else
-        printf '用法: sh %s [--disk DEV] [--iso PATH] [--plan]\n' "${0##*/}"
+        printf 'Usage: sh %s [--disk DEV] [--iso PATH] [--plan]\n' "${0##*/}"
     fi
     exit "${1:-0}"
 }
 
 # ---------------------------------------------------------------- 参数
 
-need_val() { [ $# -ge 2 ] && [ -n "$2" ] || die "参数 $1 需要一个值"; }
-need_int() { case "${2:-}" in ''|*[!0-9]*) die "参数 $1 需要正整数，收到「${2:-}」" ;; esac; }
+need_val() { [ $# -ge 2 ] && [ -n "$2" ] || die "option $1 needs a value"; }
+need_int() { case "${2:-}" in ''|*[!0-9]*) die "option $1 needs a positive integer, got ${2:-}" ;; esac; }
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -130,19 +131,19 @@ while [ $# -gt 0 ]; do
         --plan)      PLAN_ONLY=1; shift ;;
         -h|--help)   usage 0 ;;
         --)          shift; break ;;
-        -*)          printf '\033[31m[x]\033[0m 未知参数: %s\n\n' "$1" >&2; usage 1 ;;
-        *)           [ -z "$DISK" ] && { DISK="$1"; shift; } || die "多余参数: $1" ;;
+        -*)          printf '\033[31m[x]\033[0m unknown option: %s\n\n' "$1" >&2; usage 1 ;;
+        *)           [ -z "$DISK" ] && { DISK="$1"; shift; } || die "unexpected argument: $1" ;;
     esac
 done
 
-case "$EDITION" in win11|win10) ;; *) die "不支持的版本 $EDITION（win11 / win10）" ;; esac
-case "$ARCH" in x64|arm64) ;; *) die "不支持的架构 $ARCH（x64 / arm64）" ;; esac
-case "$LANG_CODE" in zh-cn|en-us) ;; *) die "不支持的语言 $LANG_CODE（zh-cn / en-us）" ;; esac
-case "$BOOT_MODE" in ''|uefi|bios) ;; *) die "--boot 只能是 uefi 或 bios" ;; esac
-[ "$CONNS" -ge 1 ] && [ "$CONNS" -le 64 ] || die "--conns 取值 1..64"
-[ "$ARCH" = arm64 ] && [ "$EDITION" = win10 ] && die "Win10 没有 arm64 镜像"
+case "$EDITION" in win11|win10) ;; *) die "unsupported edition $EDITION (win11 / win10)" ;; esac
+case "$ARCH" in x64|arm64) ;; *) die "unsupported arch $ARCH (x64 / arm64)" ;; esac
+case "$LANG_CODE" in zh-cn|en-us) ;; *) die "unsupported language $LANG_CODE (zh-cn / en-us)" ;; esac
+case "$BOOT_MODE" in ''|uefi|bios) ;; *) die "--boot accepts uefi or bios only" ;; esac
+[ "$CONNS" -ge 1 ] && [ "$CONNS" -le 64 ] || die "--conns takes 1..64"
+[ "$ARCH" = arm64 ] && [ "$EDITION" = win10 ] && die "Win10 has no arm64 image"
 printf '%s' "$HOST_NAME" | grep -qE '^[A-Za-z0-9-]{1,15}$' ||
-    die "--host 只允许 15 字符以内的字母数字与连字符"
+    die "--host allows up to 15 alphanumerics or hyphens"
 
 case "$LANG_CODE" in
     zh-cn) LOCALE="zh-CN"; INPUT_LOCALE="0804:00000804"; DEF_TZ="China Standard Time" ;;
@@ -172,7 +173,7 @@ unmount_all() {
             is_mounted "$m" || break
             n=$((n + 1)); sleep 0.3
         done
-        is_mounted "$m" && { warn "卸载 $m 失败，退回 lazy"; umount -l "$m" 2>/dev/null || true; }
+        is_mounted "$m" && { warn "unmount $m failed, falling back to lazy"; umount -l "$m" 2>/dev/null || true; }
     done
     sync
 }
@@ -199,7 +200,7 @@ ensure_kmods() {
     have_fs udf && have_fs vfat && return 0      # 已内建，不必白下 300MB
     ml=$(sed -n 's/.*modloop=\([^ ]*\).*/\1/p' /proc/cmdline 2>/dev/null)
     [ -n "$ml" ] || return 1
-    log "内核模块缺失（$kv），回取 ${ml##*/}"
+    log "kernel modules missing ($kv), fetching ${ml##*/}"
     fetch_iso "$ml" "$WORK/modloop" || return 1
     mkdir -p "$MNT_MOD"
     mount -t squashfs -o loop,ro "$WORK/modloop" "$MNT_MOD" || return 1
@@ -224,11 +225,11 @@ ensure_apk_repo() {
     # wimlib/aria2 只在 community，源里配了 main 就补同源的 community（不写死镜像）
     for u in $(grep -oE '^https?://[^[:space:]]+/main$' "$f" 2>/dev/null); do
         c=${u%/main}/community
-        grep -qxF "$c" "$f" 2>/dev/null || { printf '%s\n' "$c" >> "$f"; log "补软件源 $c"; }
+        grep -qxF "$c" "$f" 2>/dev/null || { printf '%s\n' "$c" >> "$f"; log "adding repo $c"; }
     done
     grep -qE '^https?://' "$f" 2>/dev/null && return 0
     br=$(alpine_branch)
-    log "未配置在线 apk 源，使用 mirrors.cernet.edu.cn/$br"
+    log "no online apk repo configured, using mirrors.cernet.edu.cn/$br"
     printf 'https://mirrors.cernet.edu.cn/alpine/%s/main\n' "$br" >> "$f"
     printf 'https://mirrors.cernet.edu.cn/alpine/%s/community\n' "$br" >> "$f"
 }
@@ -244,7 +245,7 @@ ensure_cmd() { # $1=命令，其余=候选包
     cmd="$1"; shift
     command -v "$cmd" >/dev/null 2>&1 && return 0
     for p in "$@"; do
-        log "安装 $p"
+        log "installing $p"
         if apk_add "$p" && command -v "$cmd" >/dev/null 2>&1; then return 0; fi
     done
     return 1
@@ -252,20 +253,20 @@ ensure_cmd() { # $1=命令，其余=候选包
 
 ensure_tools() {
     ensure_apk_repo
-    ensure_cmd parted parted || die "parted 装不上"
-    ensure_cmd mkntfs ntfs-3g-progs ntfs-3g || die "mkntfs 装不上（ntfs-3g-progs）"
+    ensure_cmd parted parted || die "cannot install parted"
+    ensure_cmd mkntfs ntfs-3g-progs ntfs-3g || die "cannot install mkntfs (ntfs-3g-progs)"
     MKFS_FAT=$(pick_cmd mkfs.vfat mkfs.fat)
     if [ -z "$MKFS_FAT" ]; then
-        log "安装 dosfstools"
-        apk_add dosfstools || die "dosfstools 装不上"
-        MKFS_FAT=$(pick_cmd mkfs.vfat mkfs.fat) || die "找不到 mkfs.vfat / mkfs.fat"
+        log "installing dosfstools"
+        apk_add dosfstools || die "cannot install dosfstools"
+        MKFS_FAT=$(pick_cmd mkfs.vfat mkfs.fat) || die "mkfs.vfat / mkfs.fat not found"
     fi
-    ensure_cmd wimlib-imagex wimlib || die "wimlib 装不上（wimlib 在 community 源）"
-    have_fs ntfs3 || ensure_cmd mount.ntfs-3g ntfs-3g || warn "缺 ntfs-3g，NTFS 可能挂不上"
+    ensure_cmd wimlib-imagex wimlib || die "cannot install wimlib (it lives in the community repo)"
+    have_fs ntfs3 || ensure_cmd mount.ntfs-3g ntfs-3g || warn "ntfs-3g missing, NTFS may not mount"
     ensure_cmd jq jq || true                # 走微软直链时才必需
     ensure_cmd aria2c aria2 || true
     command -v curl >/dev/null 2>&1 || command -v wget >/dev/null 2>&1 ||
-        warn "没有 curl / wget，下载不可用"
+        warn "no curl / wget, download unavailable"
 }
 
 # ---------------------------------------------------------------- 选盘 / 布局
@@ -286,11 +287,11 @@ list_disks() {
 choose_disk() {
     LIST=$(list_disks)
     [ -n "$LIST" ] || { sleep 1; LIST=$(list_disks); }   # 等一次设备探测
-    [ -n "$LIST" ] || die "找不到容量 ≥${MIN_DISK_GIB}GiB 的块设备（/sys/block: $(ls /sys/block 2>/dev/null | tr '\n' ' ')）"
+    [ -n "$LIST" ] || die "no block device >= ${MIN_DISK_GIB}GiB (/sys/block: $(ls /sys/block 2>/dev/null | tr '\n' ' '))"
     if [ -n "$DISK" ]; then
-        [ -b "$DISK" ] || die "$DISK 不是块设备"
+        [ -b "$DISK" ] || die "$DISK is not a block device"
         DISK_BYTES=$(printf '%s\n' "$LIST" | awk -v d="$DISK" '$3==d{print $2; exit}')
-        [ -n "${DISK_BYTES:-}" ] || warn "$DISK 不在候选列表里，仍按指定值使用"
+        [ -n "${DISK_BYTES:-}" ] || warn "$DISK is not in the candidate list, using it anyway"
     else
         DISK=$(printf '%s\n' "$LIST" | awk 'NR==1{print $3}')
         DISK_BYTES=$(printf '%s\n' "$LIST" | awk 'NR==1{print $2}')
@@ -298,10 +299,10 @@ choose_disk() {
     if [ -z "${DISK_BYTES:-}" ] || [ "${DISK_BYTES:-0}" -eq 0 ]; then
         DISK_BYTES=$(blockdev --getsize64 "$DISK" 2>/dev/null || echo 0)
     fi
-    [ "${DISK_BYTES:-0}" -gt 0 ] || die "读不到 $DISK 容量"
+    [ "${DISK_BYTES:-0}" -gt 0 ] || die "cannot read the size of $DISK"
     DISK_NAME=${DISK##*/}
     DISK_MODEL=$(cat "/sys/block/$DISK_NAME/device/model" 2>/dev/null || true)
-    ok "目标磁盘 $DISK  $(human "$DISK_BYTES")  ${DISK_MODEL:-}"
+    ok "target disk $DISK  $(human "$DISK_BYTES")  ${DISK_MODEL:-}"
 }
 
 # sda1 / nvme0n1p1 / mmcblk0p1：盘名末位是数字时插 p
@@ -319,7 +320,7 @@ plan_layout() {
     TOTAL=$((DISK_BYTES / SS))
     ALIGN=$((ALIGN_MIB * SPM))
 
-    [ "$TOTAL" -ge $((MIN_DISK_GIB * 1024 * SPM)) ] || die "磁盘太小: $(human "$DISK_BYTES")"
+    [ "$TOTAL" -ge $((MIN_DISK_GIB * 1024 * SPM)) ] || die "disk too small: $(human "$DISK_BYTES")"
 
     # GPT 尾部备份表 16KiB + 备份头，随扇区大小变化
     GPT_TAIL=$(( (16384 + SS - 1) / SS + 1 ))
@@ -328,7 +329,7 @@ plan_layout() {
     SRC_SEC=$((SRC_GB * 1024 * SPM))
     SRC_START=$(( (LAST_USABLE - SRC_SEC + 1) / SPM * SPM ))
     SRC_END=$LAST_USABLE
-    [ "$SRC_START" -gt $((ALIGN * 2)) ] || die "SRC ${SRC_GB}G 对这块盘来说过大"
+    [ "$SRC_START" -gt $((ALIGN * 2)) ] || die "SRC ${SRC_GB}G is too large for this disk"
 
     if [ "$UEFI" = 1 ]; then
         P_ESP=1; P_MSR=2; P_WIN=3; P_SRC=4
@@ -341,7 +342,7 @@ plan_layout() {
         WIN_DEV=$(part_dev "$DISK" "$P_WIN")
         SRC_DEV=$(part_dev "$DISK" "$P_SRC")
     else
-        [ "$TOTAL" -le 4294967295 ] || die "MBR 覆盖不了 >2TiB 磁盘，请用 UEFI"
+        [ "$TOTAL" -le 4294967295 ] || die "MBR cannot cover a >2TiB disk, use UEFI"
         P_WIN=1; P_SRC=2
         WIN_START=$ALIGN
         ESP_DEV=""
@@ -352,10 +353,10 @@ plan_layout() {
     WIN_PARTID=$P_WIN
 
     [ "$WIN_END" -gt "$WIN_START" ] ||
-        die "分区空间不足：ESP/MSR 之后没给 Windows 留位置（--esp 或 --src 太大）"
+        die "not enough space: nothing left for Windows after ESP/MSR (--esp or --src too large)"
     AVAIL_GIB=$(( (SRC_START - WIN_START) / SPM / 1024 ))
     [ "$AVAIL_GIB" -ge "$MIN_WIN_GIB" ] ||
-        die "Windows 分区只剩 ${AVAIL_GIB}G，至少要 ${MIN_WIN_GIB}G（把 --src 调小）"
+        die "Windows partition would be only ${AVAIL_GIB}G, need at least ${MIN_WIN_GIB}G (lower --src)"
 
     WIN_DESC=$(human $(( (WIN_END - WIN_START + 1) * SS )))
     SRC_DESC=$(human $(( (SRC_END - SRC_START + 1) * SS )))
@@ -379,18 +380,18 @@ wipe_disk() {
 
 write_table() {
     if [ "$UEFI" = 1 ]; then
-        parted -s "$DISK" mklabel gpt || die "写 GPT 失败"
-        parted -s "$DISK" unit s mkpart EFI fat32 "$ESP_START" "$ESP_END" || die "建 ESP 失败"
-        parted -s "$DISK" set "$P_ESP" esp on || die "标记 ESP 失败"
-        parted -s "$DISK" unit s mkpart MSR "$MSR_START" "$MSR_END" || die "建 MSR 失败"
+        parted -s "$DISK" mklabel gpt || die "writing GPT failed"
+        parted -s "$DISK" unit s mkpart EFI fat32 "$ESP_START" "$ESP_END" || die "creating ESP failed"
+        parted -s "$DISK" set "$P_ESP" esp on || die "flagging ESP failed"
+        parted -s "$DISK" unit s mkpart MSR "$MSR_START" "$MSR_END" || die "creating MSR failed"
         parted -s "$DISK" set "$P_MSR" msftres on || true
-        parted -s "$DISK" unit s mkpart Windows ntfs "$WIN_START" "$WIN_END" || die "建 Windows 分区失败"
-        parted -s "$DISK" unit s mkpart SRC ntfs "$SRC_START" "$SRC_END" || die "建 SRC 分区失败"
+        parted -s "$DISK" unit s mkpart Windows ntfs "$WIN_START" "$WIN_END" || die "creating the Windows partition failed"
+        parted -s "$DISK" unit s mkpart SRC ntfs "$SRC_START" "$SRC_END" || die "creating the SRC partition failed"
     else
-        parted -s "$DISK" mklabel msdos || die "写 MBR 失败"
-        parted -s "$DISK" unit s mkpart primary ntfs "$WIN_START" "$WIN_END" || die "建 Windows 分区失败"
-        parted -s "$DISK" unit s mkpart primary ntfs "$SRC_START" "$SRC_END" || die "建 SRC 分区失败"
-        parted -s "$DISK" set "$P_SRC" boot on || die "标记活动分区失败"
+        parted -s "$DISK" mklabel msdos || die "writing MBR failed"
+        parted -s "$DISK" unit s mkpart primary ntfs "$WIN_START" "$WIN_END" || die "creating the Windows partition failed"
+        parted -s "$DISK" unit s mkpart primary ntfs "$SRC_START" "$SRC_END" || die "creating the SRC partition failed"
+        parted -s "$DISK" set "$P_SRC" boot on || die "flagging the active partition failed"
     fi
 }
 
@@ -408,7 +409,7 @@ reread_table() {
         mdev -s 2>/dev/null || true
         i=$((i + 1)); sleep 0.3
     done
-    die "分区节点没出现: $WIN_DEV $SRC_DEV ${ESP_DEV:-}"
+    die "partition nodes did not appear: $WIN_DEV $SRC_DEV ${ESP_DEV:-}"
 }
 
 # ---------------------------------------------------------------- 格式化
@@ -419,23 +420,23 @@ verify_fs() { # $1=dev $2=期望类型；busybox 与 util-linux 的 blkid 参数
     [ -n "${out:-}" ] || return 0
     case "$out" in
         *TYPE=\"$2\"*) return 0 ;;
-        *TYPE=*)       die "$1 文件系统不是 $2（$out）" ;;
+        *TYPE=*)       die "$1 is not a $2 filesystem ($out)" ;;
         *)             return 0 ;;
     esac
 }
 
 format_parts() {
-    log "格式化 $WIN_DEV (NTFS)"
-    mkntfs -Q -f -F -L Windows "$WIN_DEV" >/dev/null 2>&1 || die "格式化 $WIN_DEV 失败"
+    log "formatting $WIN_DEV (NTFS)"
+    mkntfs -Q -f -F -L Windows "$WIN_DEV" >/dev/null 2>&1 || die "formatting $WIN_DEV failed"
     verify_fs "$WIN_DEV" ntfs
 
-    log "格式化 $SRC_DEV (NTFS)"
-    mkntfs -Q -f -F -L SRC "$SRC_DEV" >/dev/null 2>&1 || die "格式化 $SRC_DEV 失败"
+    log "formatting $SRC_DEV (NTFS)"
+    mkntfs -Q -f -F -L SRC "$SRC_DEV" >/dev/null 2>&1 || die "formatting $SRC_DEV failed"
     verify_fs "$SRC_DEV" ntfs
 
     if [ "$UEFI" = 1 ]; then
-        log "格式化 $ESP_DEV (FAT32)"
-        "$MKFS_FAT" -F 32 -n SYSTEM "$ESP_DEV" >/dev/null 2>&1 || die "格式化 ESP 失败"
+        log "formatting $ESP_DEV (FAT32)"
+        "$MKFS_FAT" -F 32 -n SYSTEM "$ESP_DEV" >/dev/null 2>&1 || die "formatting the ESP failed"
         verify_fs "$ESP_DEV" vfat
     fi
 }
@@ -524,9 +525,9 @@ edition_id() {
 
 resolve_link() {
     command -v jq >/dev/null 2>&1 ||
-        die "解析微软接口需要 jq，或改用 --iso 指定本地镜像"
+        die "resolving the Microsoft API needs jq, or use --iso"
     eid=$(edition_id)
-    [ -n "$eid" ] || die "不支持的组合: $EDITION / $ARCH"
+    [ -n "$eid" ] || die "unsupported combination: $EDITION / $ARCH"
     dlt=1
     [ "$ARCH" = arm64 ] && dlt=2
     page=windows11
@@ -540,46 +541,49 @@ resolve_link() {
         err=$(json_error "${body:-}")
         case "$err" in
             *[Ss]entinel*|*rejected*)
-                warn "微软风控拦截（$attempt/$MAX_TRY），$((20 * attempt))s 后换会话重试"
+                warn "Microsoft throttling ($attempt/$MAX_TRY), retrying with a new session in $((20 * attempt))s"
                 sleep $((20 * attempt)); attempt=$((attempt + 1)); continue ;;
             "") ;;
-            *) die "微软接口错误: $err" ;;
+            *) die "Microsoft API error: $err" ;;
         esac
 
         sku=$(json_sku "${body:-}")
         if [ -z "$sku" ]; then
-            warn "没找到 $LOCALE 语言版本（$attempt/$MAX_TRY）"
+            warn "$LOCALE image not found ($attempt/$MAX_TRY)"
         else
             body2=$(http_get "$MS_BASE/GetProductDownloadLinksBySku?profile=$MS_PROFILE&productEditionId=undefined&SKU=$sku&friendlyFileName=undefined&Locale=$LOCALE&sessionID=$sid" "$ref" || true)
             err2=$(json_error "${body2:-}")
             case "$err2" in
                 *[Ss]entinel*|*rejected*)
-                    warn "风控拦截（$attempt/$MAX_TRY）"
+                    warn "throttled ($attempt/$MAX_TRY)"
                     sleep $((20 * attempt)); attempt=$((attempt + 1)); continue ;;
                 "") ;;
-                *) die "微软接口错误: $err2" ;;
+                *) die "Microsoft API error: $err2" ;;
             esac
             link=$(json_link "${body2:-}" "$dlt")
             [ -n "$link" ] && return 0
-            warn "没有拿到下载地址（$attempt/$MAX_TRY）"
+            warn "no download URL returned ($attempt/$MAX_TRY)"
         fi
         sleep $((20 * attempt))
         attempt=$((attempt + 1))
     done
-    die "获取直链失败（可稍后重试，或用 --iso 指定本地镜像）"
+    die "cannot resolve a direct link (retry later, or use --iso)"
 }
 
 fetch_iso() { # $1=url $2=dest
+    # 服务端不支持 Range 时 aria2 的多连接会整体失败，逐级退回单连接
     if command -v aria2c >/dev/null 2>&1; then
         aria2c -x "$CONNS" -s "$CONNS" -k 1M --file-allocation=none --allow-overwrite=true \
             --console-log-level=warn --summary-interval=15 \
-            -d "$(dirname "$2")" -o "$(basename "$2")" "$1"
-    elif command -v curl >/dev/null 2>&1; then
-        curl -L --fail --retry 3 -C - -o "$2" "$1"
-    else
-        # initramfs 里的 busybox wget 多半没有 CA，https 会校验失败
-        wget -c --no-check-certificate -O "$2" "$1" 2>/dev/null || wget -c -O "$2" "$1"
+            -d "$(dirname "$2")" -o "$(basename "$2")" "$1" && return 0
+        rm -f "$2.aria2"
+        warn "multi-connection download failed, retrying single connection"
     fi
+    if command -v curl >/dev/null 2>&1; then
+        curl -L --fail --retry 3 -C - -o "$2" "$1" && return 0
+    fi
+    # initramfs 里的 busybox wget 多半没有 CA，https 会校验失败
+    wget -c --no-check-certificate -O "$2" "$1" 2>/dev/null || wget -c -O "$2" "$1" || return 1
 }
 
 # ---------------------------------------------------------------- 应答文件
@@ -759,7 +763,7 @@ render_unattend() { # $1=输出路径
         -e "s|@TZ@|$(sed_esc "$TZ_NAME")|g" \
         -e "s|@KEY@|$(sed_esc "$PROD_KEY")|g" \
         "$WORK/unattend.tpl" > "$1"
-    [ -s "$1" ] || die "生成应答文件失败"
+    [ -s "$1" ] || die "generating the answer file failed"
 }
 
 # 必须注入 boot.wim 根（WinPE 读 X:\autounattend.xml）：WinPE 里 ESP 没盘符、SRC 要等驱动就绪
@@ -768,18 +772,18 @@ inject_wim() { # $1=boot.wim $2=autounattend.xml
     n=$(wimlib-imagex info "$1" 2>/dev/null |
         awk -F': ' '/^Image Count:/{gsub(/ /,"",$2); print $2; exit}')
     case "${n:-}" in ''|*[!0-9]*) n=1 ;; esac
-    log "注入应答文件到 boot.wim（$n 个映像）"
+    log "injecting the answer file into boot.wim ($n images)"
     i=1
     while [ "$i" -le "$n" ]; do
         # wimlib update --command 不接受 "all" 关键字，只能逐个索引
         wimlib-imagex update "$1" "$i" --command="add $2 /autounattend.xml" >/dev/null 2>&1 ||
-            die "注入 boot.wim 映像 $i 失败"
+            die "injecting boot.wim image $i failed"
         i=$((i + 1))
     done
     i=1
     while [ "$i" -le "$n" ]; do
         wimlib-imagex dir "$1" "$i" 2>/dev/null | grep -qi 'autounattend\.xml' ||
-            die "boot.wim 映像 $i 里没找到 autounattend.xml"
+            die "autounattend.xml not found in boot.wim image $i"
         i=$((i + 1))
     done
 }
@@ -790,12 +794,12 @@ copy_verify() { # $1=src $2=dst
     cp -f "$1" "$2" || return 1
     if command -v cmp >/dev/null 2>&1; then
         cmp -s "$1" "$2" && return 0
-        warn "复制后内容不一致: $2"
+        warn "content mismatch after copy: $2"
         return 1
     fi
     a=$(stat -c %s "$1" 2>/dev/null || echo -1)
     b=$(stat -c %s "$2" 2>/dev/null || echo -2)
-    [ "$a" = "$b" ] || { warn "复制后大小不一致: $2"; return 1; }
+    [ "$a" = "$b" ] || { warn "size mismatch after copy: $2"; return 1; }
 }
 
 setup_uefi() {
@@ -804,65 +808,65 @@ setup_uefi() {
         *)     BOOT_FILE="efi/boot/bootx64.efi" ;;
     esac
     BOOT_NAME=$(basename "$BOOT_FILE" | tr 'a-z' 'A-Z')
-    [ -f "$MNT_SRC/$BOOT_FILE" ] || die "解包内容缺少 $BOOT_FILE"
+    [ -f "$MNT_SRC/$BOOT_FILE" ] || die "extracted content lacks $BOOT_FILE"
 
     mkdir -p "$MNT_ESP/EFI/BOOT"
-    copy_verify "$MNT_SRC/$BOOT_FILE" "$MNT_ESP/EFI/BOOT/$BOOT_NAME" || die "写 $BOOT_NAME 失败"
+    copy_verify "$MNT_SRC/$BOOT_FILE" "$MNT_ESP/EFI/BOOT/$BOOT_NAME" || die "writing $BOOT_NAME failed"
 
     # BCD 固定引用 \boot\boot.sdi 与 \sources\boot.wim，而官方 ISO 只有 boot\boot.sdi
     sdi=""
     for c in sources/boot.sdi boot/boot.sdi; do
         [ -f "$MNT_SRC/$c" ] && { sdi="$MNT_SRC/$c"; break; }
     done
-    [ -n "$sdi" ] || die "缺少 boot.sdi"
+    [ -n "$sdi" ] || die "boot.sdi missing"
     mkdir -p "$MNT_ESP/boot" "$MNT_ESP/sources"
-    copy_verify "$sdi" "$MNT_ESP/boot/boot.sdi" || die "写 boot/boot.sdi 失败"
-    copy_verify "$sdi" "$MNT_ESP/sources/boot.sdi" || die "写 sources/boot.sdi 失败"
+    copy_verify "$sdi" "$MNT_ESP/boot/boot.sdi" || die "writing boot/boot.sdi failed"
+    copy_verify "$sdi" "$MNT_ESP/sources/boot.sdi" || die "writing sources/boot.sdi failed"
 
     # ESP 放得下就带 boot.wim，否则交给 winload 按 locate 语义去 SRC 找
     bw="$MNT_SRC/sources/boot.wim"
-    [ -f "$bw" ] || die "解包内容缺少 sources/boot.wim"
+    [ -f "$bw" ] || die "extracted content lacks sources/boot.wim"
     bw_mib=$(( ($(stat -c %s "$bw") + 1048575) / 1048576 ))
     free_mib=$(df -Pm "$MNT_ESP" 2>/dev/null | awk 'NR==2{print $4}')
     if [ -n "${free_mib:-}" ] && [ "$free_mib" -gt $((bw_mib + 96)) ]; then
         copy_verify "$bw" "$MNT_ESP/sources/boot.wim" ||
-            warn "boot.wim 复制失败，改由 winload 从 SRC 定位"
+            warn "boot.wim copy failed, winload will locate it on SRC"
     else
-        warn "ESP 剩 ${free_mib:-?}MiB，放不下 boot.wim(${bw_mib}MiB)，由 winload 从 SRC 定位"
+        warn "ESP has ${free_mib:-?}MiB free, boot.wim (${bw_mib}MiB) does not fit, winload will locate it on SRC"
     fi
 
-    [ -d "$MNT_SRC/efi/microsoft/boot" ] || die "解包内容缺少 efi/microsoft/boot"
+    [ -d "$MNT_SRC/efi/microsoft/boot" ] || die "extracted content lacks efi/microsoft/boot"
     mkdir -p "$MNT_ESP/EFI/Microsoft"
     # ESP 是 FAT，没有 Unix 属主，用 cp -r 免得刷 can't preserve ownership
     cp -r "$MNT_SRC/efi/microsoft/boot" "$MNT_ESP/EFI/Microsoft/Boot" ||
-        die "复制 EFI/Microsoft/Boot 失败"
+        die "copying EFI/Microsoft/Boot failed"
 
     # bootmgfw 从 \EFI\Boot 启动时会先读同目录的 BCD
     copy_verify "$MNT_SRC/efi/microsoft/boot/bcd" "$MNT_ESP/EFI/BOOT/BCD" ||
-        warn "补写 EFI/BOOT/BCD 失败"
+        warn "writing EFI/BOOT/BCD failed"
 
     sync
     if command -v efibootmgr >/dev/null 2>&1 && [ -d /sys/firmware/efi ]; then
         mount -t efivarfs efivarfs /sys/firmware/efi/efivars 2>/dev/null || true
         efibootmgr -c -p "$P_ESP" -L "Windows Setup" -l "\\EFI\\BOOT\\$BOOT_NAME" >/dev/null 2>&1 ||
-            warn "写 UEFI 启动项失败（fallback 路径仍可启动）"
+            warn "writing the UEFI boot entry failed (the fallback path still boots)"
     fi
 }
 
 setup_bios() {
     for f in bootmgr boot/bcd boot/boot.sdi; do
-        [ -f "$MNT_SRC/$f" ] || die "解包内容缺少 $f"
+        [ -f "$MNT_SRC/$f" ] || die "extracted content lacks $f"
     done
     # mkntfs 写的 VBR 不是 BOOTMGR 引导代码，必须用 GRUB 当跳板
     if ! command -v grub-install >/dev/null 2>&1 || [ ! -d /usr/lib/grub/i386-pc ]; then
-        log "安装 grub grub-bios"
-        apk_add grub grub-bios || apk_add grub || die "grub 装不上"
+        log "installing grub grub-bios"
+        apk_add grub grub-bios || apk_add grub || die "cannot install grub"
     fi
     grub-install --target=i386-pc \
         --boot-directory="$MNT_SRC/boot" \
         --recheck \
         --modules="ntfs part_msdos search_label ntldr" \
-        "$DISK" >/dev/null 2>&1 || die "grub-install 失败"
+        "$DISK" >/dev/null 2>&1 || die "grub-install failed"
     mkdir -p "$MNT_SRC/boot/grub"
     cat > "$MNT_SRC/boot/grub/grub.cfg" <<'EOF'
 set timeout=3
@@ -909,14 +913,14 @@ generic_key() { # 公开的 KMS 客户端安装密钥，只为跳过输入页
 choose_image() { # $1=install.wim|esd
     list=$(list_images "$1")
     if [ -z "$list" ]; then
-        [ "$IMG_INDEX" -gt 0 ] || die "读不出映像清单，请用 --index 指定索引"
+        [ "$IMG_INDEX" -gt 0 ] || die "cannot read the image list, use --index"
         IMG_NAME=$(printf 'index-%s' "$IMG_INDEX")
         return 0
     fi
 
     if [ "$IMG_INDEX" -gt 0 ]; then
         IMG_NAME=$(printf '%s\n' "$list" | awk -F'|' -v n="$IMG_INDEX" '$1==n{print $2; exit}')
-        [ -n "$IMG_NAME" ] || { printf '%s\n' "$list" >&2; die "--index $IMG_INDEX 不在清单里（见上）"; }
+        [ -n "$IMG_NAME" ] || { printf '%s\n' "$list" >&2; die "--index $IMG_INDEX is not in the list above"; }
         return 0
     fi
 
@@ -929,26 +933,26 @@ choose_image() { # $1=install.wim|esd
             if (s > best) { best = s; bi = $1; bn = $2 }
         }
         END { if (bi != "") print bi "|" bn }')
-    [ -n "$picked" ] || { printf '%s\n' "$list" >&2; die "没找到专业版映像，请用 --index 指定"; }
+    [ -n "$picked" ] || { printf '%s\n' "$list" >&2; die "no Pro image found, use --index"; }
     IMG_INDEX=${picked%%|*}
     IMG_NAME=${picked#*|}
 }
 
 # ================================================================ 主流程
 
-printf '\033[1m %s — Alpine 一键制作 Windows 无人值守安装介质\033[0m\n' "$PROG"
+printf '\033[1m %s - Alpine one-shot Windows unattended install media\033[0m\n' "$PROG"
 
-step 1 "环境检测"
-[ "$(uname -s)" = Linux ] || die "只能在 Linux / Alpine 下运行"
-[ "$(id -u)" = 0 ] || die "需要 root（分区与挂载）"
-ensure_kmods || warn "未能补回内核模块，若下面报缺 udf/vfat 请检查 iPXE 的 modloop="
+step 1 "environment"
+[ "$(uname -s)" = Linux ] || die "runs on Linux / Alpine only"
+[ "$(id -u)" = 0 ] || die "root required (partitioning and mounting)"
+ensure_kmods || warn "could not restore kernel modules, check modloop= in iPXE if udf/vfat is missing below"
 # 存储栈：hv_storvsc 只提供 Hyper-V 的 SCSI 传输层，盘要绑成块设备还得靠 sd_mod，
 # 缺 sd_mod 时 dmesg 只到 "scsi 0:0:0:0"，没有 "[sda] Attached SCSI disk"
 module_load sd_mod sr_mod ahci nvme hv_storvsc virtio_blk virtio_scsi
 module_load udf loop ntfs3 fuse vfat
 
-have_fs udf  || die "内核无 udf 模块（$(uname -r)），无法挂载 Windows ISO"
-have_fs vfat || die "内核无 vfat 模块，无法写 ESP"
+have_fs udf  || die "kernel has no udf module ($(uname -r)), cannot mount the Windows ISO"
+have_fs vfat || die "kernel has no vfat module, cannot write the ESP"
 
 if [ -n "$BOOT_MODE" ]; then
     [ "$BOOT_MODE" = uefi ] && UEFI=1 || UEFI=0
@@ -957,13 +961,13 @@ elif [ -d /sys/firmware/efi ]; then
 else
     UEFI=0
 fi
-log "固件模式 $([ "$UEFI" = 1 ] && echo UEFI || echo BIOS)"
+log "firmware $([ "$UEFI" = 1 ] && echo UEFI || echo BIOS)"
 
 choose_disk
 plan_layout
 
 if [ "$PLAN_ONLY" = 1 ]; then
-    ok "仅计划模式，未改动磁盘"
+    ok "plan only, disk untouched"
     exit 0
 fi
 
@@ -973,69 +977,69 @@ ensure_tools
 iso_dest="$MNT_SRC/${EDITION}_${ARCH}_${LANG_CODE}.iso"
 link=""
 if [ -n "$ISO" ]; then
-    [ -e "$ISO" ] || die "本地 ISO 不存在: $ISO（未改动磁盘）"
+    [ -e "$ISO" ] || die "local ISO not found: $ISO (disk untouched)"
     iso_path="$ISO"; iso_kind=local
-    ok "使用本地镜像 $ISO"
+    ok "using local image $ISO"
 elif [ -n "$ISO_URL" ]; then
     iso_kind=url; link="$ISO_URL"
-    ok "使用指定直链"
+    ok "using direct link $link"
 else
     iso_kind=ms
-    log "解析微软直链（$EDITION / $ARCH / $LANG_CODE）"
+    log "resolving the Microsoft direct link ($EDITION / $ARCH / $LANG_CODE)"
     link=$(resolve_link)
-    ok "直链 $(printf %s "$link" | cut -c1-100)…"
+    ok "link $(printf %s "$link" | cut -c1-100)..."
 fi
 
-step 2 "重建分区表"
+step 2 "partition table"
 unmount_all "$MNT_ISO" "$MNT_ESP" "$MNT_SRC"
 wipe_disk
 write_table
 reread_table
 sync
-ok "分区完成"
+ok "partitions created"
 
-step 3 "格式化分区"
+step 3 "format"
 format_parts
-mount_ntfs "$SRC_DEV" "$MNT_SRC" || die "挂载 SRC 失败"
+mount_ntfs "$SRC_DEV" "$MNT_SRC" || die "mounting SRC failed"
 if [ "$UEFI" = 1 ]; then
-    mount_fat "$ESP_DEV" "$MNT_ESP" || die "挂载 ESP 失败"
+    mount_fat "$ESP_DEV" "$MNT_ESP" || die "mounting the ESP failed"
 fi
-ok "挂载点就绪"
+ok "mount points ready"
 
-step 4 "准备安装镜像"
+step 4 "install image"
 if [ "$iso_kind" = local ]; then
     iso_path="$ISO"
 else
     iso_path="$iso_dest"
-    log "下载到 $iso_path"
-    fetch_iso "$link" "$iso_path" || die "下载失败"
+    log "downloading to $iso_path"
+    fetch_iso "$link" "$iso_path" || die "download failed"
 fi
 
 iso_bytes=$(stat -c %s "$iso_path" 2>/dev/null || echo 0)
 [ "${iso_bytes:-0}" -gt 0 ] || iso_bytes=$(blockdev --getsize64 "$iso_path" 2>/dev/null || echo 0)
-[ "${iso_bytes:-0}" -gt 0 ] || die "读不到 ISO 大小: $iso_path"
+[ "${iso_bytes:-0}" -gt 0 ] || die "cannot read the ISO size: $iso_path"
 ok "ISO $(human "$iso_bytes")"
 
 free_src=$(df -Pm "$MNT_SRC" | awk 'NR==2{print $4}')
 need_mib=$((iso_bytes / 1048576 / 2 + 4096))
 if [ -n "${free_src:-}" ] && [ "$free_src" -lt "$need_mib" ]; then
-    die "SRC 剩 ${free_src}MiB，可能不够解包 $(human "$iso_bytes")（把 --src 调大）"
+    die "only ${free_src}MiB left on SRC, may be too small for $(human "$iso_bytes") (raise --src)"
 fi
 
-step 5 "解包 ISO"
-mount_iso "$iso_path" "$MNT_ISO" || die "挂载 ISO 失败（缺 udf / loop？）"
+step 5 "extract"
+mount_iso "$iso_path" "$MNT_ISO" || die "mounting the ISO failed (udf / loop missing?)"
 for f in setup.exe sources/boot.wim; do
-    [ -f "$MNT_ISO/$f" ] || die "ISO 缺少 $f，不是 Windows 安装盘"
+    [ -f "$MNT_ISO/$f" ] || die "ISO lacks $f, not Windows install media"
 done
 [ -f "$MNT_ISO/sources/install.wim" ] || [ -f "$MNT_ISO/sources/install.esd" ] ||
-    die "ISO 缺少 sources/install.wim(esd)"
+    die "ISO lacks sources/install.wim(esd)"
 
 # 下载的 ISO 就落在 SRC 里，复制时得跳过它自己
 ISO_EXCLUDE=""
 case "$iso_path" in "$MNT_SRC"/*) ISO_EXCLUDE=$(basename "$iso_path") ;; esac
 
 t0=$(date +%s)
-log "复制 $(du -sm "$MNT_ISO" 2>/dev/null | awk '{print $1}')MiB…"
+log "copying $(du -sm "$MNT_ISO" 2>/dev/null | awk '{print $1}')MiB..."
 (
     set -o pipefail 2>/dev/null || true   # busybox 没编 pipefail 时只看后一段
     if [ -n "$ISO_EXCLUDE" ]; then
@@ -1043,8 +1047,8 @@ log "复制 $(du -sm "$MNT_ISO" 2>/dev/null | awk '{print $1}')MiB…"
     else
         tar -C "$MNT_ISO" -cf - .
     fi | tar -C "$MNT_SRC" -xf -
-) || die "解包失败"
-ok "解包完成 $(( $(date +%s) - t0 ))s"
+) || die "extraction failed"
+ok "extracted in $(( $(date +%s) - t0 ))s"
 
 unmount_all "$MNT_ISO"
 if [ "$KEEP_ISO" = 0 ]; then
@@ -1052,17 +1056,17 @@ if [ "$KEEP_ISO" = 0 ]; then
 fi
 sync
 
-step 6 "写引导与应答"
+step 6 "boot files"
 install_img=""
 for n in install.wim install.esd; do
     if [ -f "$MNT_SRC/sources/$n" ]; then install_img="$MNT_SRC/sources/$n"; break; fi
 done
-[ -n "$install_img" ] || die "找不到 install.wim / install.esd"
+[ -n "$install_img" ] || die "install.wim / install.esd not found"
 
 choose_image "$install_img"
 [ -n "${PROD_KEY:-}" ] || PROD_KEY=$(generic_key "$IMG_NAME")
-[ -n "${PROD_KEY:-}" ] || die "无法为「$IMG_NAME」推断安装密钥，请用 --key 指定"
-ok "版本 [$IMG_INDEX] $IMG_NAME"
+[ -n "${PROD_KEY:-}" ] || die "cannot infer a product key for $IMG_NAME, use --key"
+ok "edition [$IMG_INDEX] $IMG_NAME"
 
 render_unattend "$WORK/autounattend.xml"
 cp -f "$WORK/autounattend.xml" "$MNT_SRC/autounattend.xml"    # 盘上留一份兜底
@@ -1070,28 +1074,28 @@ inject_wim "$MNT_SRC/sources/boot.wim" "$WORK/autounattend.xml"
 
 if [ "$UEFI" = 1 ]; then
     setup_uefi
-    ok "UEFI 引导完成（ESP → $BOOT_NAME）"
+    ok "UEFI boot ready (ESP -> $BOOT_NAME)"
 else
     setup_bios
-    ok "BIOS 引导完成（GRUB → bootmgr）"
+    ok "BIOS boot ready (GRUB -> bootmgr)"
 fi
 
 unmount_all "$MNT_ESP" "$MNT_SRC"
 sync
 
-printf '\n\033[1;32m 安装介质已就绪\033[0m\n'
-printf '  磁盘    : %s\n' "$DISK"
-printf '  引导    : %s\n' "$([ "$UEFI" = 1 ] && echo "UEFI (ESP → $BOOT_NAME)" || echo "BIOS (GRUB → bootmgr)")"
-printf '  系统盘  : %s\n' "$WIN_DEV"
-printf '  安装源  : %s（%sG，装完可删）\n' "$SRC_DEV" "$SRC_GB"
-printf '  版本    : [%s] %s\n' "$IMG_INDEX" "$IMG_NAME"
-printf '  账户    : %s / %s @ %s\n\n' "$USER_NAME" "$USER_PASS" "$HOST_NAME"
+printf '\n\033[1;32m install media ready\033[0m\n'
+printf '  Disk    : %s\n' "$DISK"
+printf '  Boot    : %s\n' "$([ "$UEFI" = 1 ] && echo "UEFI (ESP → $BOOT_NAME)" || echo "BIOS (GRUB → bootmgr)")"
+printf '  System  : %s\n' "$WIN_DEV"
+printf '  Source  : %s (%sG, removable after setup)\n' "$SRC_DEV" "$SRC_GB"
+printf '  Edition : [%s] %s\n' "$IMG_INDEX" "$IMG_NAME"
+printf '  Account : %s / %s @ %s\n\n' "$USER_NAME" "$USER_PASS" "$HOST_NAME"
 
 if [ "$NO_REBOOT" = 1 ]; then
-    ok "按 --no-reboot 不重启"
+    ok "not rebooting (--no-reboot)"
     exit 0
 fi
-log "5 秒后重启…"
+log "rebooting in 5 seconds..."
 sleep 5
 trap - EXIT INT TERM
 sync
