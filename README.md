@@ -40,7 +40,6 @@ curl -fsSL -o netboot.sh https://raw.githubusercontent.com/sky22333/netboot/main
 chmod +x netboot.sh
 ./netboot.sh
 ```
-脚本统一放在仓库 `scripts` 目录，Windows 安装脚本 `wininst.sh` 与 Alpine 自动应答文件 `alpine-answers.conf` 也在此目录。
 
 默认路径：
 - 程序：`/usr/local/bin/pxe`
