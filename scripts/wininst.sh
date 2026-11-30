@@ -219,12 +219,18 @@ alpine_branch() {
 
 # 沿用系统已配好的源；一个 http(s) 源都没有时才补 CERNET 镜像
 ensure_apk_repo() {
-    [ -f /etc/apk/repositories ] || : > /etc/apk/repositories
-    grep -qE '^https?://' /etc/apk/repositories 2>/dev/null && return 0
+    f=/etc/apk/repositories
+    [ -f "$f" ] || : > "$f"
+    # wimlib/aria2 只在 community，源里配了 main 就补同源的 community（不写死镜像）
+    for u in $(grep -oE '^https?://[^[:space:]]+/main$' "$f" 2>/dev/null); do
+        c=${u%/main}/community
+        grep -qxF "$c" "$f" 2>/dev/null || { printf '%s\n' "$c" >> "$f"; log "补软件源 $c"; }
+    done
+    grep -qE '^https?://' "$f" 2>/dev/null && return 0
     br=$(alpine_branch)
     log "未配置在线 apk 源，使用 mirrors.cernet.edu.cn/$br"
-    printf 'https://mirrors.cernet.edu.cn/alpine/%s/main\n' "$br" >> /etc/apk/repositories
-    printf 'https://mirrors.cernet.edu.cn/alpine/%s/community\n' "$br" >> /etc/apk/repositories
+    printf 'https://mirrors.cernet.edu.cn/alpine/%s/main\n' "$br" >> "$f"
+    printf 'https://mirrors.cernet.edu.cn/alpine/%s/community\n' "$br" >> "$f"
 }
 
 # apk-tools v3（3.23+）去掉了 --no-cache，这里不传缓存开关
@@ -254,7 +260,7 @@ ensure_tools() {
         apk_add dosfstools || die "dosfstools 装不上"
         MKFS_FAT=$(pick_cmd mkfs.vfat mkfs.fat) || die "找不到 mkfs.vfat / mkfs.fat"
     fi
-    ensure_cmd wimlib-imagex wimlib || die "wimlib 装不上"
+    ensure_cmd wimlib-imagex wimlib || die "wimlib 装不上（wimlib 在 community 源）"
     have_fs ntfs3 || ensure_cmd mount.ntfs-3g ntfs-3g || warn "缺 ntfs-3g，NTFS 可能挂不上"
     ensure_cmd jq jq || true                # 走微软直链时才必需
     ensure_cmd aria2c aria2 || true
