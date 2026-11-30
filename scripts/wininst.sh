@@ -279,7 +279,8 @@ list_disks() {
 
 choose_disk() {
     LIST=$(list_disks)
-    [ -n "$LIST" ] || die "找不到容量 ≥${MIN_DISK_GIB}GiB 的块设备"
+    [ -n "$LIST" ] || { sleep 1; LIST=$(list_disks); }   # 等一次设备探测
+    [ -n "$LIST" ] || die "找不到容量 ≥${MIN_DISK_GIB}GiB 的块设备（/sys/block: $(ls /sys/block 2>/dev/null | tr '\n' ' ')）"
     if [ -n "$DISK" ]; then
         [ -b "$DISK" ] || die "$DISK 不是块设备"
         DISK_BYTES=$(printf '%s\n' "$LIST" | awk -v d="$DISK" '$3==d{print $2; exit}')
@@ -935,8 +936,10 @@ step 1 "环境检测"
 [ "$(uname -s)" = Linux ] || die "只能在 Linux / Alpine 下运行"
 [ "$(id -u)" = 0 ] || die "需要 root（分区与挂载）"
 ensure_kmods || warn "未能补回内核模块，若下面报缺 udf/vfat 请检查 iPXE 的 modloop="
-# hv_storvsc：Hyper-V Gen2 的盘挂在 SCSI 上，缺它扫不到盘；virtio_* 覆盖 KVM
-module_load udf loop ntfs3 fuse vfat hv_storvsc virtio_blk virtio_scsi
+# 存储栈：hv_storvsc 只提供 Hyper-V 的 SCSI 传输层，盘要绑成块设备还得靠 sd_mod，
+# 缺 sd_mod 时 dmesg 只到 "scsi 0:0:0:0"，没有 "[sda] Attached SCSI disk"
+module_load sd_mod sr_mod ahci nvme hv_storvsc virtio_blk virtio_scsi
+module_load udf loop ntfs3 fuse vfat
 
 have_fs udf  || die "内核无 udf 模块（$(uname -r)），无法挂载 Windows ISO"
 have_fs vfat || die "内核无 vfat 模块，无法写 ESP"
