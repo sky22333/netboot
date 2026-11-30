@@ -18,7 +18,8 @@
 | internal/observability | SSE 事件和日志 |
 | internal/booturl、netutil、command、platform | 地址、网络、命令输出解码和平台工具 |
 | web/src | Vue 管理页面 |
-| embed.ipxe | 编译进自定义固件的启动脚本 |
+| scripts | 外部脚本与固件启动脚本：Linux 一键部署、Windows 安装、Alpine 自动应答、embed.ipxe |
+| scripts/embed.ipxe | 编译进自定义固件的启动脚本 |
 
 ## 状态与配置
 
