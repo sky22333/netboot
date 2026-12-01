@@ -2,7 +2,7 @@
 # wininst.sh — Alpine 下一键把 Windows 装进本机硬盘（单文件，零交互）
 #
 # 用法:
-#   sh wininst.sh                        # 自动选盘，微软直链下 Win11 中文 x64
+#   sh wininst.sh                        # 自动选盘，自动找直链下 Win11 中文 x64
 #   sh wininst.sh --disk /dev/nvme0n1
 #   sh wininst.sh --iso /path/win11.iso  # 本地镜像，跳过下载
 #   sh wininst.sh --iso /dev/sr0         # 光驱里的安装盘
@@ -23,7 +23,7 @@
 #   --tz NAME       时区，默认按语言推断
 #   --boot MODE     uefi | bios（默认按固件判断）
 #   --iso PATH      本地 ISO 文件或块设备
-#   --iso-url URL   直链，跳过微软接口
+#   --iso-url URL   直链，跳过自动解析
 #   --conns N       下载并发数，默认 8
 #   --keep-iso      解包后保留 ISO
 #   --no-reboot     完成后不重启
@@ -74,6 +74,7 @@ BOOT_MODE=""
 PROD_KEY=""
 ISO=""
 ISO_URL=""
+iso_sha256=""
 KEEP_ISO=0
 NO_REBOOT=0
 PLAN_ONLY=0
@@ -476,7 +477,7 @@ mount_iso() { # $1=iso $2=mnt；官方 Windows ISO 是 UDF bridge，ISO9660 层�
     return 1
 }
 
-# ---------------------------------------------------------------- 微软直链
+# ---------------------------------------------------------------- 直链解析
 
 gen_uuid() {
     h=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
@@ -495,6 +496,32 @@ http_get() { # $1=url $2=referer
     else
         wget -q -T 45 -O - --header="User-Agent: $UA" --header="Referer: $2" "$1"
     fi
+}
+
+# ntriver 是第三方镜像站：页面列出各语言/版本的 ISO 文件名，API 把文件名换成
+# 临时直链，同时返回官方 sha256 与字节数。它没有微软那套 Sentinel 握手和 IP
+# 限流，实测 16 连接 10MiB/s，所以作为首选源；微软官方接口只在它没命中时兜底。
+NTR_BASE="https://ntriver.org"
+
+resolve_ntriver() {
+    ver=11
+    [ "$EDITION" = win10 ] && ver=10
+    html=$(http_get "$NTR_BASE/download-windows-$ver" "$NTR_BASE/" || true)
+    [ -n "$html" ] || return 1
+    # 文件名：zh-cn_windows_11_business_editions_version_26h2_updated_nov_2026_x64_dvd_946c126d.iso
+    # business editions 含 Pro/Enterprise/Education，且比 consumer 版小。
+    # 页面是「新→旧」排列，所以要靠排序取最大版本；busybox 的 sort 没有 -V，
+    # 而版本号都是两位数年份，字典序即可（同版本的月份可能选到偏旧的一个，无碍）。
+    name=$(printf '%s' "$html" |
+        grep -oE "${LANG_CODE}_windows_${ver}_business_editions_[a-z0-9_]+_${ARCH}_dvd_[0-9a-f]{8}\.iso" |
+        sort -u | tail -1)
+    [ -n "$name" ] || return 1
+    j=$(http_get "$NTR_BASE/api/drive/generate-link?filename=$name" "$NTR_BASE/" || true)
+    # 非 JSON 时 jq 会失败，必须兜住，否则 set -e 会直接终止而不是回退微软
+    link=$(printf '%s' "$j" | jq -r '.url // empty' 2>/dev/null || true)
+    [ -n "$link" ] || return 1
+    iso_sha256=$(printf '%s' "$j" | jq -r '.sha256 // empty' 2>/dev/null || true)
+    ok "$name"
 }
 
 # 微软的 Sentinel 会把没做过白名单握手的 sessionID 判为爬虫，
@@ -547,9 +574,13 @@ edition_id() {
 
 resolve_link() {
     command -v jq >/dev/null 2>&1 ||
-        die "resolving the Microsoft API needs jq, or use --iso"
+        die "resolving a direct link needs jq, or use --iso"
     command -v curl >/dev/null 2>&1 ||
-        die "resolving the Microsoft API needs curl, or use --iso"
+        die "resolving a direct link needs curl, or use --iso"
+
+    resolve_ntriver && return 0
+    log "ntriver has no match for $EDITION/$ARCH/$LANG_CODE, falling back to the Microsoft API"
+
     eid=$(edition_id)
     [ -n "$eid" ] || die "unsupported combination: $EDITION / $ARCH"
     CJ=$WORK/ms.cookies
@@ -1016,8 +1047,11 @@ elif [ -n "$ISO_URL" ]; then
     ok "using direct link $link"
 else
     iso_kind=ms
-    log "resolving the Microsoft direct link ($EDITION / $ARCH / $LANG_CODE)"
-    link=$(resolve_link)
+    log "resolving a direct link ($EDITION / $ARCH / $LANG_CODE)"
+    # 不能用 link=$(resolve_link)：命令替换会让函数跑在子 shell 里，
+    # 它设置的 $link 传不回来，且函数内的 die 也拦不住主流程。
+    resolve_link
+    [ -n "$link" ] || die "cannot resolve a direct link (retry later, or use --iso)"
     ok "link $(printf %s "$link" | cut -c1-100)..."
 fi
 
@@ -1044,6 +1078,12 @@ else
     iso_path="$iso_dest"
     log "downloading to $iso_path"
     fetch_iso "$link" "$iso_path" || die "download failed"
+    if [ -n "${iso_sha256:-}" ]; then
+        log "verifying sha256"
+        printf '%s  %s\n' "$iso_sha256" "$iso_path" | sha256sum -c - >/dev/null 2>&1 ||
+            die "sha256 mismatch: $iso_path is truncated or not the expected image"
+        ok "sha256 verified"
+    fi
 fi
 
 iso_bytes=$(stat -c %s "$iso_path" 2>/dev/null || echo 0)
