@@ -1,11 +1,9 @@
 #!ipxe
 # Wininst 内置脚本：x86_64 自动部署 Alpine，并执行 apkovl 内嵌的 wininst.sh
-# 菜单 3 秒无操作自动进入默认项；脚本本体在 apkovl 里，启动后不再联网下载
 
 isset ${net0/ip} || dhcp || goto failed
 set menu-timeout 3000
 
-# 官方 iPXE BIOS 版不带 HTTPS，pcbios 退回 http
 set mirror-protocol https
 iseq ${platform} pcbios && set mirror-protocol http ||
 set public-mirror ${mirror-protocol}://mirrors.cernet.edu.cn
@@ -15,7 +13,6 @@ set alpine-arch x86_64
 set alpine-base ${public-mirror}/alpine/${alpine-release}
 set alpine-netboot ${alpine-base}/releases/${alpine-arch}/netboot
 
-# apkovl：/root/wininst.sh + 开机执行它的 local 服务
 set wininst-ovl https://cdn.jsdmirror.com/gh/sky22333/netboot@main/scripts/wininst.apkovl.gz
 
 :main_menu
