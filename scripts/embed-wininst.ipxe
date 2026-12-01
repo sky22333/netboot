@@ -6,7 +6,7 @@ set menu-timeout 3000
 
 set mirror-protocol https
 iseq ${platform} pcbios && set mirror-protocol http ||
-set public-mirror ${mirror-protocol}://mirror.nju.edu.cn
+set public-mirror ${mirror-protocol}://mirror.ustc.edu.cn
 
 set alpine-release v3.23
 set alpine-arch x86_64
