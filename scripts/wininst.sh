@@ -50,6 +50,12 @@ MAX_TRY=4               # 微软接口重试次数
 MS_BASE='https://www.microsoft.com/software-download-connector/api'
 # connector profile 与 UA 可整体覆盖，接口改版时不必改脚本
 MS_PROFILE="${WININST_MS_PROFILE:-606624d44113}"
+# 微软下载防护（Sentinel）的会话白名单，取值与 Rufus/Fido 一致
+MS_ORG="${WININST_MS_ORG:-y6jn8c31}"
+MS_INST="${WININST_MS_INST:-560dc9f3-1aa5-4a2f-b63c-9e18f8d0e175}"
+MS_TAGS='https://vlscppe.microsoft.com/tags'
+MS_MDT='https://ov-df.microsoft.com/mdt.js'
+MS_OVDF='https://ov-df.microsoft.com/'
 UA="${WININST_UA:-Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36}"
 
 DISK=""
@@ -263,6 +269,7 @@ ensure_tools() {
     ensure_cmd wimlib-imagex wimlib || die "cannot install wimlib (it lives in the community repo)"
     have_fs ntfs3 || ensure_cmd mount.ntfs-3g ntfs-3g || warn "ntfs-3g missing, NTFS may not mount"
     ensure_cmd jq jq || true                # 走微软直链时才必需
+    ensure_cmd curl curl || true            # 握手与 cookie 依赖 curl，wget 无法承担
     ensure_cmd aria2c aria2 || true
     command -v curl >/dev/null 2>&1 || command -v wget >/dev/null 2>&1 ||
         warn "no curl / wget, download unavailable"
@@ -481,13 +488,29 @@ gen_uuid() {
 
 http_get() { # $1=url $2=referer
     if command -v curl >/dev/null 2>&1; then
-        curl -fsSL --max-time 45 -A "$UA" \
+        curl -fsSL --max-time 45 -A "$UA" -c "${CJ:-/dev/null}" -b "${CJ:-/dev/null}" \
             -H 'Accept: application/json, text/plain, */*' \
             -H "Accept-Language: $LOCALE,${LOCALE%%-*};q=0.9" \
             -H "Referer: $2" "$1"
     else
         wget -q -T 45 -O - --header="User-Agent: $UA" --header="Referer: $2" "$1"
     fi
+}
+
+# 微软的 Sentinel 会把没做过白名单握手的 sessionID 判为爬虫，
+# 表现为第一个接口正常、第二个接口必定 SentinelReject。
+# 握手顺序与 Rufus/Fido 一致：tags 登记 session → mdt.js 领 w/rticks → 回填。
+ms_handshake() { # $1=sessionID
+    command -v curl >/dev/null 2>&1 || return 0
+    curl -sS --max-time 20 -o /dev/null -c "$CJ" -b "$CJ" \
+        "$MS_TAGS?org_id=$MS_ORG&session_id=$1" 2>/dev/null || true
+    m=$(curl -sS --max-time 20 -c "$CJ" -b "$CJ" \
+        "$MS_MDT?instanceId=$MS_INST&PageId=si&session_id=$1" 2>/dev/null) || return 0
+    w=$(printf '%s' "$m" | tr -d '+' | sed -n 's/.*[?&]w=\([0-9A-Fa-f]\{8,\}\).*/\1/p' | head -1)
+    r=$(printf '%s' "$m" | tr -d '+' | sed -n 's/.*rticks="\([0-9]\{10,\}\).*/\1/p' | head -1)
+    [ -n "$w" ] && [ -n "$r" ] || return 0
+    curl -sS --max-time 20 -o /dev/null -c "$CJ" -b "$CJ" \
+        "$MS_OVDF?session_id=$1&CustomerId=$MS_INST&PageId=si&w=$w&mdt=$(($(date +%s) * 1000))&rticks=$r" 2>/dev/null || true
 }
 
 # 接口返回 JSON，用 sed 手搓不可靠，直接要求 jq
@@ -525,8 +548,12 @@ edition_id() {
 resolve_link() {
     command -v jq >/dev/null 2>&1 ||
         die "resolving the Microsoft API needs jq, or use --iso"
+    command -v curl >/dev/null 2>&1 ||
+        die "resolving the Microsoft API needs curl, or use --iso"
     eid=$(edition_id)
     [ -n "$eid" ] || die "unsupported combination: $EDITION / $ARCH"
+    CJ=$WORK/ms.cookies
+    : > "$CJ"
     dlt=1
     [ "$ARCH" = arm64 ] && dlt=2
     page=windows11
@@ -536,6 +563,7 @@ resolve_link() {
     attempt=1
     while [ "$attempt" -le "$MAX_TRY" ]; do
         sid=$(gen_uuid)
+        ms_handshake "$sid"
         body=$(http_get "$MS_BASE/getskuinformationbyproductedition?profile=$MS_PROFILE&productEditionId=$eid&SKU=undefined&friendlyFileName=undefined&Locale=$LOCALE&sessionID=$sid" "$ref" || true)
         err=$(json_error "${body:-}")
         case "$err" in
