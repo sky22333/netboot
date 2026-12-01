@@ -16,7 +16,7 @@ set alpine-base ${public-mirror}/alpine/${alpine-release}
 set alpine-netboot ${alpine-base}/releases/${alpine-arch}/netboot
 
 # apkovl：/root/wininst.sh + 开机执行它的 local 服务
-set wininst-ovl https://raw.githubusercontent.com/sky22333/netboot/main/scripts/wininst.apkovl.gz
+set wininst-ovl https://cdn.jsdmirror.com/gh/sky22333/netboot@main/scripts/wininst.apkovl.gz
 
 :main_menu
 menu Wininst iPXE Menu - Arch:${alpine-arch} Mode:${platform}
