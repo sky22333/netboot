@@ -24,6 +24,7 @@
 #   --boot MODE     uefi | bios（默认按固件判断）
 #   --iso PATH      本地 ISO 文件或块设备
 #   --iso-url URL   直链，跳过自动解析
+#   --drivers DIR   驱动目录，递归并入 WinPE 与目标系统
 #   --conns N       下载并发数，默认 8
 #   --keep-iso      解包后保留 ISO
 #   --no-reboot     完成后不重启
@@ -31,10 +32,9 @@
 #   -h, --help      显示本帮助
 #
 # 布局: UEFI/GPT  ESP 1G | MSR 16M | Windows 其余 | SRC 20G
-#       BIOS/MBR  Windows 其余 | SRC 20G（活动）
+#       BIOS/MBR  Windows 其余 | SRC 20G
 #
-# 注意: SRC 既是安装源又是引导盘，Setup 只格式化 Windows 分区；
-#       装完可在磁盘管理里删掉 SRC 合并回 C:。
+# 注意: SRC 是安装源兼安装期引导分区。UEFI 装完即可删；BIOS 需先等首次登录把引导搬到 C:。
 
 set -eu
 
@@ -74,6 +74,7 @@ BOOT_MODE=""
 PROD_KEY=""
 ISO=""
 ISO_URL=""
+DRV_DIR=""
 iso_sha256=""
 KEEP_ISO=0
 NO_REBOOT=0
@@ -131,6 +132,7 @@ while [ $# -gt 0 ]; do
         --boot)      need_val "$@"; BOOT_MODE="$2"; shift 2 ;;
         --iso)       need_val "$@"; ISO="$2"; shift 2 ;;
         --iso-url)   need_val "$@"; ISO_URL="$2"; shift 2 ;;
+        --drivers)   need_val "$@"; DRV_DIR="$2"; shift 2 ;;
         --conns)     need_val "$@"; need_int "$1" "$2"; CONNS="$2"; shift 2 ;;
         --keep-iso)  KEEP_ISO=1; shift ;;
         --no-reboot) NO_REBOOT=1; shift ;;
@@ -148,8 +150,12 @@ case "$LANG_CODE" in zh-cn|en-us) ;; *) die "unsupported language $LANG_CODE (zh
 case "$BOOT_MODE" in ''|uefi|bios) ;; *) die "--boot accepts uefi or bios only" ;; esac
 [ "$CONNS" -ge 1 ] && [ "$CONNS" -le 64 ] || die "--conns takes 1..64"
 [ "$ARCH" = arm64 ] && [ "$EDITION" = win10 ] && die "Win10 has no arm64 image"
+[ -z "$DRV_DIR" ] || [ -d "$DRV_DIR" ] || die "--drivers is not a directory: $DRV_DIR"
 printf '%s' "$HOST_NAME" | grep -qE '^[A-Za-z0-9-]{1,15}$' ||
     die "--host allows up to 15 alphanumerics or hyphens"
+# & < > 在文本节点非法，会让 Setup 丢弃应答文件退回图形安装
+printf '%s' "$USER_NAME$USER_PASS" | grep -q '[&<>]' &&
+    die "--user / --pass must not contain & < >"
 
 case "$LANG_CODE" in
     zh-cn) LOCALE="zh-CN"; INPUT_LOCALE="0804:00000804"; DEF_TZ="China Standard Time" ;;
@@ -310,6 +316,28 @@ choose_disk() {
     DISK_NAME=${DISK##*/}
     DISK_MODEL=$(cat "/sys/block/$DISK_NAME/device/model" 2>/dev/null || true)
     ok "target disk $DISK  $(human "$DISK_BYTES")  ${DISK_MODEL:-}"
+}
+
+# 原版镜像只带 AHCI / NVMe / storvsc，其余控制器的盘 Setup 枚举不到；分区已在前面擦过，必须先判
+disk_controller() {
+    case "$DISK_NAME" in
+        xvd*) printf 'xen'; return ;;
+    esac
+    dev=$(readlink -f "/sys/block/$DISK_NAME/device" 2>/dev/null || true)
+    case "$dev" in *virtio*) printf 'virtio'; return ;; esac
+    host=$(printf '%s' "$dev" | sed -n 's#.*/\(host[0-9]\{1,\}\)/.*#\1#p')
+    if [ -n "$host" ] && [ -r "/sys/class/scsi_host/$host/proc_name" ]; then
+        case "$(cat "/sys/class/scsi_host/$host/proc_name")" in
+            virtio_scsi) printf 'virtio'; return ;;
+            vmw_pvscsi)  printf 'pvscsi'; return ;;
+        esac
+    fi
+    case "$DISK_NAME" in
+        # 只认已绑定的 PCI 设备（内核内置 vmd 时不至于全盘误判）
+        nvme*) ls /sys/bus/pci/drivers/vmd 2>/dev/null | grep -qE '^[0-9a-f]{4}:' &&
+                   { printf 'vmd'; return; } ;;
+    esac
+    printf ''
 }
 
 # sda1 / nvme0n1p1 / mmcblk0p1：盘名末位是数字时插 p
@@ -660,6 +688,13 @@ write_template() {
       <UILanguage>@LOCALE@</UILanguage>
       <UserLocale>@LOCALE@</UserLocale>
     </component>
+    <component name="Microsoft-Windows-PnpCustomizationsWinPE" processorArchitecture="@ARCH@" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS" xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+      <DriverPaths>
+        <PathAndCredentials wcm:action="add" wcm:keyValue="1">
+          <Path>X:\drivers</Path>
+        </PathAndCredentials>
+      </DriverPaths>
+    </component>
     <component name="Microsoft-Windows-Setup" processorArchitecture="@ARCH@" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
       <DiskConfiguration>
         <Disk wcm:action="add">
@@ -705,14 +740,6 @@ write_template() {
           <Order>3</Order>
           <Path>reg add HKLM\SYSTEM\Setup\LabConfig /v BypassRAMCheck /t REG_DWORD /d 1 /f</Path>
         </RunSynchronousCommand>
-        <RunSynchronousCommand wcm:action="add">
-          <Order>4</Order>
-          <Path>reg add HKLM\SYSTEM\Setup\LabConfig /v BypassCPUCheck /t REG_DWORD /d 1 /f</Path>
-        </RunSynchronousCommand>
-        <RunSynchronousCommand wcm:action="add">
-          <Order>5</Order>
-          <Path>reg add HKLM\SYSTEM\Setup\LabConfig /v BypassStorageCheck /t REG_DWORD /d 1 /f</Path>
-        </RunSynchronousCommand>
       </RunSynchronous>
       <UserData>
         <AcceptEula>true</AcceptEula>
@@ -723,6 +750,16 @@ write_template() {
           <WillShowUI>OnError</WillShowUI>
         </ProductKey>
       </UserData>
+    </component>
+  </settings>
+
+  <settings pass="offlineServicing">
+    <component name="Microsoft-Windows-PnpCustomizationsNonWinPE" processorArchitecture="@ARCH@" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS" xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+      <DriverPaths>
+        <PathAndCredentials wcm:action="add" wcm:keyValue="1">
+          <Path>X:\drivers</Path>
+        </PathAndCredentials>
+      </DriverPaths>
     </component>
   </settings>
 
@@ -740,6 +777,10 @@ write_template() {
         <RunSynchronousCommand wcm:action="add">
           <Order>3</Order>
           <Path>bcdedit /displayorder {current}</Path>
+        </RunSynchronousCommand>
+        <RunSynchronousCommand wcm:action="add">
+          <Order>4</Order>
+          <Path>reg add HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\ReserveManager /v ShippedWithReserves /t REG_DWORD /d 0 /f</Path>
         </RunSynchronousCommand>
       </RunSynchronous>
     </component>
@@ -782,6 +823,7 @@ write_template() {
           <Description>密码永不过期</Description>
           <Order>3</Order>
         </SynchronousCommand>
+      @BIOSMIGRATE@
       </FirstLogonCommands>
       <OOBE>
         <HideEULAPage>true</HideEULAPage>
@@ -790,6 +832,8 @@ write_template() {
         <HideOnlineAccountScreens>true</HideOnlineAccountScreens>
         <HideWirelessSetupInOOBE>true</HideWirelessSetupInOOBE>
         <ProtectYourPC>3</ProtectYourPC>
+        <SkipMachineOOBE>true</SkipMachineOOBE>
+        <SkipUserOOBE>true</SkipUserOOBE>
       </OOBE>
       <UserAccounts>
         <LocalAccounts>
@@ -810,9 +854,16 @@ write_template() {
 XML
 }
 
+# sed 替换串转义：\ & |
 sed_esc() { printf '%s' "$1" | sed -e 's/[\\&|]/\\&/g'; }
 
 render_unattend() { # $1=输出路径
+    # BIOS 引导在 SRC 上，装完由首次登录搬到 C:；&& 串联保证失败时仍从 SRC 开机
+    if [ "$UEFI" = 1 ]; then
+        mig=""
+    else
+        mig='<SynchronousCommand wcm:action="add"><CommandLine>cmd /c "powershell -NoProfile -Command Set-Partition -DriveLetter C -IsActive $true &amp;&amp; bcdboot C:\Windows /s C: /f BIOS &amp;&amp; bootsect /nt60 C: /mbr"</CommandLine><Description>把引导搬到 C:，之后 SRC 可删</Description><Order>4</Order></SynchronousCommand>'
+    fi
     write_template
     sed -e "s|@ARCH@|$(sed_esc "$UTF8_ARCH")|g" \
         -e "s|@LOCALE@|$(sed_esc "$LOCALE")|g" \
@@ -824,30 +875,41 @@ render_unattend() { # $1=输出路径
         -e "s|@PASS@|$(sed_esc "$USER_PASS")|g" \
         -e "s|@TZ@|$(sed_esc "$TZ_NAME")|g" \
         -e "s|@KEY@|$(sed_esc "$PROD_KEY")|g" \
+        -e 's|@BIOSMIGRATE@|'"$(sed_esc "$mig")"'|g' \
         "$WORK/unattend.tpl" > "$1"
     [ -s "$1" ] || die "generating the answer file failed"
 }
 
-# 必须注入 boot.wim 根（WinPE 读 X:\autounattend.xml）：WinPE 里 ESP 没盘符、SRC 要等驱动就绪
+# 注入 boot.wim 根（WinPE 读 X:\autounattend.xml）和 \drivers，只写 Boot Index 映像
 inject_wim() { # $1=boot.wim $2=autounattend.xml
     chmod u+w "$1" 2>/dev/null || true
     n=$(wimlib-imagex info "$1" 2>/dev/null |
         awk -F': ' '/^Image Count:/{gsub(/ /,"",$2); print $2; exit}')
     case "${n:-}" in ''|*[!0-9]*) n=1 ;; esac
-    log "injecting the answer file into boot.wim ($n images)"
-    i=1
-    while [ "$i" -le "$n" ]; do
-        # wimlib update --command 不接受 "all" 关键字，只能逐个索引
-        wimlib-imagex update "$1" "$i" --command="add $2 /autounattend.xml" >/dev/null 2>&1 ||
-            die "injecting boot.wim image $i failed"
-        i=$((i + 1))
-    done
-    i=1
-    while [ "$i" -le "$n" ]; do
-        wimlib-imagex dir "$1" "$i" 2>/dev/null | grep -qi 'autounattend\.xml' ||
-            die "autounattend.xml not found in boot.wim image $i"
-        i=$((i + 1))
-    done
+    bi=$(wimlib-imagex info "$1" 2>/dev/null |
+        awk -F': ' '/^Boot Index:/{gsub(/ /,"",$2); print $2; exit}')
+    case "${bi:-}" in ''|*[!0-9]*) bi=$n ;; esac
+
+    # 目录必须存在，应答文件引用 X:\drivers
+    drv="$MNT_SRC/.drv"
+    rm -rf "$drv"; mkdir -p "$drv"
+    printf 'wininst: place drivers here.\n' > "$drv/README.txt"
+    if [ -n "$DRV_DIR" ]; then
+        cp -a "$DRV_DIR/." "$drv/" || die "copying drivers from $DRV_DIR failed"
+        log "drivers: $(find "$drv" -name '*.inf' | wc -l) INF from $DRV_DIR"
+    fi
+
+    log "injecting into boot.wim image $bi of $n"
+    wimlib-imagex update "$1" "$bi" --command="add $2 /autounattend.xml" >/dev/null 2>&1 ||
+        die "injecting the answer file into boot.wim failed"
+    wimlib-imagex update "$1" "$bi" --command="add $drv /drivers" >/dev/null 2>&1 ||
+        die "injecting drivers into boot.wim failed"
+    rm -rf "$drv"
+
+    wimlib-imagex dir "$1" "$bi" 2>/dev/null | grep -qi 'drivers' ||
+        die "X:\\drivers is missing from boot.wim image $bi"
+    wimlib-imagex dir "$1" "$bi" 2>/dev/null | grep -qi 'autounattend\.xml' ||
+        die "autounattend.xml not found in boot.wim image $bi"
 }
 
 # ---------------------------------------------------------------- 引导
@@ -903,9 +965,7 @@ setup_uefi() {
     cp -r "$MNT_SRC/efi/microsoft/boot" "$MNT_ESP/EFI/Microsoft/Boot" ||
         die "copying EFI/Microsoft/Boot failed"
 
-    # bootmgfw 从 \EFI\Boot 启动时会先读同目录的 BCD
-    copy_verify "$MNT_SRC/efi/microsoft/boot/bcd" "$MNT_ESP/EFI/BOOT/BCD" ||
-        warn "writing EFI/BOOT/BCD failed"
+    # 别往 \EFI\Boot 放 BCD：bootmgfw 优先读同目录，那是安装介质的 BCD，装完会重进 Setup
 
     sync
     if command -v efibootmgr >/dev/null 2>&1 && [ -d /sys/firmware/efi ]; then
@@ -956,6 +1016,26 @@ list_images() { # $1=install.wim|esd → "index|name"
         /^Index: /{i=$2}
         /^Name: /{n=$0; sub(/^Name:[ ]+/,"",n); sub(/[ ]+$/,"",n);
                   if(i!=""){print i"|"n; i=""}}'
+}
+
+# 取 wimlib info 的行首字段，英文且大小写不敏感
+img_field() { # $1=wim $2=index $3=字段名
+    wimlib-imagex info "$1" "$2" 2>/dev/null |
+        awk -v k="$3" '{ l=tolower($0); if (index(l, tolower(k) ":")==1) { sub(/^[^:]*:[ ]*/,""); print; exit } }'
+}
+
+# 1 vCPU 过不了 Client 核数检查，LabConfig 又没有对应键（rufus#1990），只能改元数据标成 Server
+relax_cpu_check() { # $1=install.wim|esd
+    cores=$(nproc 2>/dev/null || grep -c '^processor' /proc/cpuinfo)
+    [ "${cores:-1}" -le 1 ] || return 0
+    build=$(img_field "$1" "$IMG_INDEX" 'Build')
+    [ "${build:-0}" -ge 22000 ] 2>/dev/null || return 0
+    itype=$(img_field "$1" "$IMG_INDEX" 'Installation type')
+    [ "$(printf '%s' "${itype:-}" | tr 'A-Z' 'a-z')" = client ] || return 0
+    wimlib-imagex update "$1" "$IMG_INDEX" --image-property WINDOWS/INSTALLATIONTYPE=Server ||
+        die "cannot relax the CPU check on $1"
+    warn "1 vCPU: image metadata switched to Server so Setup skips the 2-core check"
+    warn "        Win11 then runs unsupported, and later feature upgrades may judge it non-Client"
 }
 
 generic_key() { # 公开的 KMS 客户端安装密钥，只为跳过输入页
@@ -1031,6 +1111,14 @@ plan_layout
 if [ "$PLAN_ONLY" = 1 ]; then
     ok "plan only, disk untouched"
     exit 0
+fi
+
+ctrl=$(disk_controller)
+if [ -n "$ctrl" ]; then
+    if [ -z "$DRV_DIR" ]; then
+        die "target disk is behind $ctrl, which the Windows image has no driver for; rerun with --drivers DIR (disk untouched)"
+    fi
+    log "storage controller: $ctrl (drivers supplied)"
 fi
 
 ensure_tools
@@ -1135,6 +1223,7 @@ done
 [ -n "$install_img" ] || die "install.wim / install.esd not found"
 
 choose_image "$install_img"
+relax_cpu_check "$install_img"
 [ -n "${PROD_KEY:-}" ] || PROD_KEY=$(generic_key "$IMG_NAME")
 [ -n "${PROD_KEY:-}" ] || die "cannot infer a product key for $IMG_NAME, use --key"
 ok "edition [$IMG_INDEX] $IMG_NAME"
@@ -1160,7 +1249,11 @@ printf '  Boot    : %s\n' "$([ "$UEFI" = 1 ] && echo "UEFI (ESP → $BOOT_NAME)"
 printf '  System  : %s\n' "$WIN_DEV"
 printf '  Source  : %s (%sG, removable after setup)\n' "$SRC_DEV" "$SRC_GB"
 printf '  Edition : [%s] %s\n' "$IMG_INDEX" "$IMG_NAME"
-printf '  Account : %s / %s @ %s\n\n' "$USER_NAME" "$USER_PASS" "$HOST_NAME"
+printf '  Account : %s / %s @ %s\n' "$USER_NAME" "$USER_PASS" "$HOST_NAME"
+if [ -n "$DRV_DIR" ]; then
+    printf '  Drivers : %s → X:\\drivers\n' "$DRV_DIR"
+fi
+printf '\n'
 
 if [ "$NO_REBOOT" = 1 ]; then
     ok "not rebooting (--no-reboot)"
